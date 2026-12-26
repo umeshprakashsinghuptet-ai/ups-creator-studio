@@ -1,11 +1,11 @@
-name: Deploy UPS INFINITY OMNI SUPREMO 3.3.0
+name: Deploy UPS INFINITY OMNI SUPREMO Z10000 3.4.2
 
 on:
   push:
     branches:
       - main
     paths:
-      - "UPS_INFINITY_OMNI_SUPREMO_ULTRA_ADVANCED_3_3_0.zip"
+      - "UPS_INFINITY_OMNI_SUPREMO_Z10000_ENGINEERING_INTEGRATED_3_4_2_FINAL_GITHUB.zip"
       - ".github/workflows/main.yml"
 
   workflow_dispatch:
@@ -32,15 +32,20 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Verify ZIP File
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Verify and Extract ZIP
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP_FILE="UPS_INFINITY_OMNI_SUPREMO_ULTRA_ADVANCED_3_3_0.zip"
+          ZIP_FILE="UPS_INFINITY_OMNI_SUPREMO_Z10000_ENGINEERING_INTEGRATED_3_4_2_FINAL_GITHUB.zip"
+          SITE_DIR="_site"
+          EXTRACT_DIR="_package_extract"
 
           if [ ! -f "$ZIP_FILE" ]; then
-            echo "::error::Required 3.3.0 ZIP file not found in repository root."
+            echo "::error::Required 3.4.2 ZIP file not found in repository root."
             exit 1
           fi
 
@@ -49,67 +54,113 @@ jobs:
             exit 1
           fi
 
+          echo "Checking ZIP integrity..."
           unzip -t "$ZIP_FILE"
 
-          echo "ZIP validation passed."
+          rm -rf "$SITE_DIR" "$EXTRACT_DIR"
+          mkdir -p "$EXTRACT_DIR" "$SITE_DIR"
 
-      - name: Extract and Validate Website
+          echo "Extracting package..."
+
+          python3 - "$ZIP_FILE" "$EXTRACT_DIR" "$SITE_DIR" <<'PY'
+          import sys
+          import zipfile
+          import shutil
+          from pathlib import Path, PurePosixPath
+
+          archive = Path(sys.argv[1])
+          extract_dir = Path(sys.argv[2])
+          site_dir = Path(sys.argv[3])
+
+          with zipfile.ZipFile(archive, "r") as z:
+              entries = z.infolist()
+
+              if not entries:
+                  raise SystemExit("ERROR: ZIP archive is empty.")
+
+              for item in entries:
+                  name = item.filename
+                  path = PurePosixPath(name)
+
+                  if path.is_absolute() or ".." in path.parts:
+                      raise SystemExit(
+                          f"ERROR: Unsafe ZIP path detected: {name}"
+                      )
+
+                  if item.flag_bits & 0x1:
+                      raise SystemExit(
+                          "ERROR: Encrypted ZIP entries are not supported."
+                      )
+
+                  if not path.parts:
+                      raise SystemExit("ERROR: Invalid ZIP entry.")
+
+              z.extractall(extract_dir)
+
+          print("ZIP extraction completed.")
+
+          index_files = list(extract_dir.rglob("index.html"))
+
+          if len(index_files) != 1:
+              raise SystemExit(
+                  f"ERROR: Expected exactly one index.html, found {len(index_files)}."
+              )
+
+          source_root = index_files[0].parent
+
+          if not index_files[0].is_file():
+              raise SystemExit("ERROR: index.html is not a valid file.")
+
+          for item in source_root.iterdir():
+              destination = site_dir / item.name
+
+              if item.is_dir():
+                  shutil.copytree(item, destination)
+              else:
+                  shutil.copy2(item, destination)
+
+          if not (site_dir / "index.html").is_file():
+              raise SystemExit(
+                  "ERROR: Root index.html missing after extraction."
+              )
+
+          print("Main website files copied successfully.")
+          print("Website root:", site_dir)
+          PY
+
+      - name: Validate Website Structure
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP_FILE="UPS_INFINITY_OMNI_SUPREMO_ULTRA_ADVANCED_3_3_0.zip"
-          SITE_DIR="$RUNNER_TEMP/omni-supremo-site"
+          test -s "_site/index.html"
 
-          python3 - "$ZIP_FILE" "$SITE_DIR" <<'PY'
-          import sys
-          import zipfile
-          from pathlib import PurePosixPath
-          from pathlib import Path
+          echo "Checking deployed website files..."
 
-          archive = Path(sys.argv[1])
-          destination = Path(sys.argv[2])
+          FILE_COUNT=$(find _site -type f | wc -l)
 
-          with zipfile.ZipFile(archive) as z:
-              names = z.namelist()
+          if [ "$FILE_COUNT" -lt 2 ]; then
+            echo "::error::Website package appears incomplete."
+            exit 1
+          fi
 
-              for name in names:
-                  path = PurePosixPath(name)
+          echo "Website entry point: PASS"
+          echo "Extracted file count: $FILE_COUNT"
 
-                  if path.is_absolute() or ".." in path.parts:
-                      raise SystemExit(f"Unsafe ZIP entry: {name}")
+          echo "Website file listing:"
+          find _site -maxdepth 3 -type f | sort | head -200
 
-              if "index.html" not in names:
-                  raise SystemExit("index.html missing from ZIP root")
-
-              if "QA_REPORT_3_3_0.json" not in names:
-                  raise SystemExit("QA report missing from ZIP root")
-
-              destination.mkdir(parents=True, exist_ok=True)
-              z.extractall(destination)
-
-          print("ZIP extracted successfully.")
-          PY
-
-          test -s "$SITE_DIR/index.html"
-          test -s "$SITE_DIR/QA_REPORT_3_3_0.json"
-
-          python3 -m json.tool \
-            "$SITE_DIR/QA_REPORT_3_3_0.json" \
-            > /dev/null
-
-          touch "$SITE_DIR/.nojekyll"
-
-          echo "Website files verified successfully."
-
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
-
-      - name: Upload Website Artifact
+      - name: Upload GitHub Pages Artifact
         uses: actions/upload-pages-artifact@v4
         with:
-          path: ${{ runner.temp }}/omni-supremo-site
+          path: _site
 
-      - name: Deploy Website
+      - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+      - name: Deployment Summary
+        shell: bash
+        run: |
+          echo "UPS INFINITY OMNI SUPREMO 3.4.2 deployment completed."
+          echo "Website URL: ${{ steps.deployment.outputs.page_url }}"
